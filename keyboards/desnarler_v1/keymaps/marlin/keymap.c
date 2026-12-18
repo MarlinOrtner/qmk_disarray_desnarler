@@ -52,7 +52,7 @@ static uint32_t last_led_refresh = 0;
 // ----------------------
 // Mute / hang-up double tap and TTS hold
 // ----------------------
-#define DOUBLE_TAP_MS 300
+#define DOUBLE_TAP_MS 350
 
 enum custom_keycodes {
     MC_MUTE_HANGUP = SAFE_RANGE,
@@ -94,16 +94,16 @@ static void refresh_leds(void) {
 }
 
 static void send_single_mute(void) {
-    tap_code16(LGUI(KC_MUTE));
+    tap_code16_delay(LGUI(KC_MUTE), 10);
     mic_muted = !mic_muted;
     refresh_leds();
 }
 
 static void send_hangup(void) {
     if (teams_mode) {
-        tap_code16(LCS(KC_H)); // Teams: leave meeting / hang up
+        tap_code16_delay(LCS(KC_H), 10); // Teams: leave meeting / hang up
     } else {
-        tap_code16(LCTL(KC_W)); // Google Meet: no dedicated hang-up shortcut; close the Meet tab
+        tap_code16_delay(LCTL(KC_W), 10); // Google Meet: no dedicated hang-up shortcut; close the Meet tab
     }
 }
 
@@ -169,10 +169,12 @@ layer_state_t layer_state_set_user(layer_state_t state) {
 void matrix_scan_user(void) {
     // ------ profile switch: select Meet / Teams layer set ------
     bool new_mode = !readPin(LAYER_SWITCH_PIN);
+    teams_mode    = new_mode;
     if (!switch_synced || new_mode != switch_on) {
         switch_synced = true;
         switch_on     = new_mode;
         layer_move(switch_on ? LAYER_TEAMS : LAYER_MEET);
+        refresh_leds();
     }
 
     // ------ single tap timeout (mute microphone) ------
@@ -207,11 +209,11 @@ void matrix_scan_user(void) {
     }
 
     while (smoothed - slider_anchor >= SLIDER_STEP) {
-        tap_code_delay(KC_AUDIO_VOL_UP, 2);
+        tap_code_delay(KC_AUDIO_VOL_UP, 5);
         slider_anchor += SLIDER_STEP;
     }
     while (slider_anchor - smoothed >= SLIDER_STEP) {
-        tap_code_delay(KC_AUDIO_VOL_DOWN, 2);
+        tap_code_delay(KC_AUDIO_VOL_DOWN, 5);
         slider_anchor -= SLIDER_STEP;
     }
 }
