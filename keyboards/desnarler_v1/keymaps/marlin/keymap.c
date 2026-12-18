@@ -22,9 +22,9 @@ static int16_t  slider_anchor     = -1; // smoothed value at last tap (-1 = unin
 // ----------------------
 // LEDs
 // ----------------------
-#define LED1_PIN 26 // left LED   -> microphone live (unmuted)
-#define LED2_PIN 28 // middle LED -> profile: solid = Google Meet, slow blink = Teams
-#define LED3_PIN 27 // right LED  -> dictating (holding button 1 / Hex active)
+#define LED1_PIN 26 // left LED   -> dictating (holding button 1 / Hex active)
+#define LED2_PIN 28 // middle LED -> microphone live (unmuted)
+#define LED3_PIN 27 // right LED  -> profile: solid = Google Meet, slow blink = Teams
 
 #define TEAMS_BLINK_MS 400
 
@@ -67,29 +67,29 @@ static void refresh_leds(void) {
         return;
     }
 
-    // LED1: microphone on (unmuted) = lit; muted = off
-    if (mic_muted) {
-        writePinLow(LED1_PIN);
-    } else {
+    // LED1: dictating while button 1 is held
+    if (dictating) {
         writePinHigh(LED1_PIN);
+    } else {
+        writePinLow(LED1_PIN);
     }
 
-    // LED2: Google Meet = solid; Teams = slow blink
-    if (teams_mode) {
-        if ((timer_read32() / TEAMS_BLINK_MS) & 1) {
-            writePinLow(LED2_PIN);
-        } else {
-            writePinHigh(LED2_PIN);
-        }
+    // LED2: microphone on (unmuted) = lit; muted = off
+    if (mic_muted) {
+        writePinLow(LED2_PIN);
     } else {
         writePinHigh(LED2_PIN);
     }
 
-    // LED3: dictating while button 1 is held
-    if (dictating) {
-        writePinHigh(LED3_PIN);
+    // LED3: Google Meet = solid; Teams = slow blink
+    if (teams_mode) {
+        if ((timer_read32() / TEAMS_BLINK_MS) & 1) {
+            writePinLow(LED3_PIN);
+        } else {
+            writePinHigh(LED3_PIN);
+        }
     } else {
-        writePinLow(LED3_PIN);
+        writePinHigh(LED3_PIN);
     }
 }
 
@@ -110,20 +110,20 @@ static void send_hangup(void) {
 // ----------------------
 // Keymap
 // NOTE: physical key order is the reverse of LAYOUT order on this board.
-// Button 1 = TTS (hold), Button 2 = Raise hand, Button 3 = Enter,
+// Button 1 = TTS (hold), Button 2 = Enter, Button 3 = Raise hand,
 // Button 4 = Mute microphone (single tap) / Hang up call (double tap).
 // ----------------------
 const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
     [LAYER_MEET] = LAYOUT(
         MC_MUTE_HANGUP, // Button 4: single = Meta+Volume Mute, double = Ctrl+W (close Meet tab)
-        KC_ENT,         // Button 3: Enter
-        LCA(KC_H),      // Button 2: Ctrl+Alt+H (Google Meet raise/lower hand, Linux)
+        LCA(KC_H),      // Button 3: Ctrl+Alt+H (Google Meet raise/lower hand, Linux)
+        KC_ENT,         // Button 2: Enter
         MC_TTS          // Button 1: hold Alt+M (Hex dictation / TTS)
     ),
     [LAYER_TEAMS] = LAYOUT(
         MC_MUTE_HANGUP, // Button 4: single = Meta+Volume Mute, double = Ctrl+Shift+H (Teams hang up)
-        KC_ENT,         // Button 3: Enter
-        LCS(KC_K),      // Button 2: Ctrl+Shift+K (Teams raise/lower hand)
+        LCS(KC_K),      // Button 3: Ctrl+Shift+K (Teams raise/lower hand)
+        KC_ENT,         // Button 2: Enter
         MC_TTS          // Button 1: hold Alt+M (Hex dictation / TTS)
     ),
 };
