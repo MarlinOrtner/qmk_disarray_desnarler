@@ -128,6 +128,54 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
     ),
 };
 
+static void set_all_leds(bool on) {
+    if (on) {
+        writePinHigh(LED1_PIN);
+        writePinHigh(LED2_PIN);
+        writePinHigh(LED3_PIN);
+    } else {
+        writePinLow(LED1_PIN);
+        writePinLow(LED2_PIN);
+        writePinLow(LED3_PIN);
+    }
+}
+
+static void boot_led_dance(void) {
+    // 1) Stretch awake, one LED at a time (left -> right)
+    writePinHigh(LED1_PIN);
+    wait_ms(80);
+    writePinHigh(LED2_PIN);
+    wait_ms(80);
+    writePinHigh(LED3_PIN);
+    wait_ms(120);
+    set_all_leds(false);
+    wait_ms(80);
+
+    // 2) Confused look backwards (right -> left)
+    writePinHigh(LED3_PIN);
+    wait_ms(60);
+    writePinHigh(LED2_PIN);
+    wait_ms(60);
+    writePinHigh(LED1_PIN);
+    wait_ms(100);
+    set_all_leds(false);
+    wait_ms(80);
+
+    // 3) Happy double-blink
+    for (int i = 0; i < 2; i++) {
+        set_all_leds(true);
+        wait_ms(80);
+        set_all_leds(false);
+        wait_ms(80);
+    }
+
+    // 4) "Ta-daa!" and settle into status LEDs
+    set_all_leds(true);
+    wait_ms(150);
+    set_all_leds(false);
+    wait_ms(60);
+}
+
 // ----------------------
 // Called once at boot
 // ----------------------
@@ -138,17 +186,7 @@ void matrix_init_user(void) {
     setPinOutput(LED2_PIN);
     setPinOutput(LED3_PIN);
 
-    // Short startup blink on all LEDs
-    for (int i = 0; i < 2; i++) {
-        writePinHigh(LED1_PIN);
-        writePinHigh(LED2_PIN);
-        writePinHigh(LED3_PIN);
-        wait_ms(100);
-        writePinLow(LED1_PIN);
-        writePinLow(LED2_PIN);
-        writePinLow(LED3_PIN);
-        wait_ms(100);
-    }
+    boot_led_dance();
 
     leds_ready = true;
     refresh_leds();
