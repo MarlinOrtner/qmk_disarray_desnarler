@@ -11,7 +11,7 @@
         "extrakey": true,
         "mousekey": true,
         "nkro": true,
-        "via": true
+        "via": false
     },
     "matrix_pins": {
         "rows": [
