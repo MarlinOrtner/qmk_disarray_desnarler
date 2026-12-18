@@ -9,38 +9,78 @@
 // ----------------------
 #define SLIDER_PIN 29
 
-// Volume follows fader *movement*: one volume tap per SLIDER_STEP of
-// travel (4096 / 64 = 64 steps end to end). The step size doubles as
-// hysteresis, so ADC noise never fires a tap and the volume stays put
-// when the fader rests anywhere.
-#define SLIDER_STEP 64
+// Volume follows fader *movement*. QMK's RP2040 ADC returns 10-bit values
+// (0..1023). One volume tap per 16 counts gives 64 taps end to end — enough
+// to cover the full 0-100% volume range with 2%-per-tap Linux bindings.
+// The anchor only moves when a step fires, so resting noise cannot cause drift.
+#define SLIDER_STEP 16
 
 static uint32_t last_slider_read = 0;
-static int16_t  slider_anchor    = -1; // raw value at last tap, -1 = uninitialized
+static int32_t  slider_smooth     = -1; // exponential moving average (-1 = uninitialized)
+static int16_t  slider_anchor     = -1; // smoothed value at last tap (-1 = uninitialized)
 
 // ----------------------
 // LEDs
 // ----------------------
-#define LED1_PIN 26 // left LED
-#define LED2_PIN 28
+#define LED1_PIN 26 // left LED   -> Google Meet profile
+#define LED2_PIN 28 // middle LED -> Teams profile
 #define LED3_PIN 27 // right LED
 
 // ----------------------
-// Toggle switch (kept as input so it doesn't float)
+// Profile switch (GP0)
 // ----------------------
 #define LAYER_SWITCH_PIN GP0
 
+#define LAYER_MEET  0
+#define LAYER_TEAMS 1
+
+static bool switch_on     = false;
+static bool switch_synced = false; // force a real read on first scan
+
 // ----------------------
-// Keymap (keys in physical order, left to right)
+// Mute / hang-up double tap
+// ----------------------
+#define DOUBLE_TAP_MS 300
+
+enum custom_keycodes {
+    MC_MUTE_HANGUP = SAFE_RANGE,
+};
+
+static bool     tap_pending    = false;
+static uint32_t tap_press_time = 0;
+
+// ----------------------
+// Keymap
+// NOTE: physical key order is the reverse of LAYOUT order on this board.
+// Button 1 = TTS (hold), Button 2 = Raise hand, Button 3 = Enter,
+// Button 4 = Mute microphone (single tap) / Hang up call (double tap).
 // ----------------------
 const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
-    [0] = LAYOUT(
-        LALT(KC_M),    // Button 1: Alt+M            (activate TTS)
-        LCA(KC_H),     // Button 2: Ctrl+Alt+H       (Google Meet raise/lower hand, Linux)
-        KC_ENT,        // Button 3: Enter
-        LGUI(KC_MUTE)  // Button 4: Meta+Volume Mute (mute microphone)
+    [LAYER_MEET] = LAYOUT(
+        MC_MUTE_HANGUP, // Button 4: single = Meta+Volume Mute, double = Ctrl+W (close Meet tab)
+        KC_ENT,         // Button 3: Enter
+        LCA(KC_H),      // Button 2: Ctrl+Alt+H (Google Meet raise/lower hand, Linux)
+        LALT(KC_M)      // Button 1: hold Alt+M (Hex dictation / TTS)
+    ),
+    [LAYER_TEAMS] = LAYOUT(
+        MC_MUTE_HANGUP, // Button 4: single = Meta+Volume Mute, double = Ctrl+Shift+H (Teams hang up)
+        KC_ENT,         // Button 3: Enter
+        LCS(KC_K),      // Button 2: Ctrl+Shift+K (Teams raise/lower hand)
+        LALT(KC_M)      // Button 1: hold Alt+M (Hex dictation / TTS)
     ),
 };
+
+static void send_single_mute(void) {
+    tap_code16(LGUI(KC_MUTE));
+}
+
+static void send_hangup(void) {
+    if (get_highest_layer(layer_state) == LAYER_TEAMS) {
+        tap_code16(LCS(KC_H)); // Teams: leave meeting / hang up
+    } else {
+        tap_code16(LCTL(KC_W)); // Google Meet: no dedicated hang-up shortcut; close the Meet tab
+    }
+}
 
 // ----------------------
 // Called once at boot
@@ -52,12 +92,14 @@ void matrix_init_user(void) {
     setPinOutput(LED2_PIN);
     setPinOutput(LED3_PIN);
 
-    // Short startup blink, then leave the left LED on
+    // Short startup blink, then LED1 (Google Meet) until switch is read
     for (int i = 0; i < 2; i++) {
         writePinHigh(LED1_PIN);
+        writePinHigh(LED2_PIN);
         writePinHigh(LED3_PIN);
         wait_ms(100);
         writePinLow(LED1_PIN);
+        writePinLow(LED2_PIN);
         writePinLow(LED3_PIN);
         wait_ms(100);
     }
@@ -65,27 +107,89 @@ void matrix_init_user(void) {
 }
 
 // ----------------------
+// Profile indicator LEDs
+// ----------------------
+layer_state_t layer_state_set_user(layer_state_t state) {
+    writePinLow(LED1_PIN);
+    writePinLow(LED2_PIN);
+    writePinLow(LED3_PIN);
+
+    if (get_highest_layer(state) == LAYER_TEAMS) {
+        writePinHigh(LED2_PIN); // Teams profile
+    } else {
+        writePinHigh(LED1_PIN); // Google Meet profile
+    }
+    return state;
+}
+
+// ----------------------
 // matrix_scan_user: repeated loop
 // ----------------------
 void matrix_scan_user(void) {
+    // ------ profile switch: select Meet / Teams layer set ------
+    bool new_mode = !readPin(LAYER_SWITCH_PIN);
+    if (!switch_synced || new_mode != switch_on) {
+        switch_synced = true;
+        switch_on     = new_mode;
+        layer_move(switch_on ? LAYER_TEAMS : LAYER_MEET);
+    }
+
+    // ------ single tap timeout (mute microphone) ------
+    if (tap_pending && timer_elapsed32(tap_press_time) > DOUBLE_TAP_MS) {
+        tap_pending = false;
+        send_single_mute();
+    }
+
     // ------ read slider --------
-    if (timer_elapsed32(last_slider_read) < 20) {
+    if (timer_elapsed32(last_slider_read) < 10) {
         return;
     }
     last_slider_read = timer_read32();
 
     int16_t raw = analogReadPin(SLIDER_PIN);
+    if (slider_smooth < 0) {
+        slider_smooth = raw; // first sample initializes the filter
+        return;
+    }
+    slider_smooth = (slider_smooth * 3 + raw) / 4; // smooth ADC noise
+    int16_t smoothed = (int16_t)slider_smooth;
+
     if (slider_anchor < 0) {
-        slider_anchor = raw; // adopt current position at boot, no tap
+        slider_anchor = smoothed; // adopt current position at boot, no tap
         return;
     }
 
-    while (raw - slider_anchor >= SLIDER_STEP) {
-        tap_code(KC_AUDIO_VOL_UP);
+    while (smoothed - slider_anchor >= SLIDER_STEP) {
+        tap_code_delay(KC_AUDIO_VOL_UP, 2);
         slider_anchor += SLIDER_STEP;
     }
-    while (slider_anchor - raw >= SLIDER_STEP) {
-        tap_code(KC_AUDIO_VOL_DOWN);
+    while (slider_anchor - smoothed >= SLIDER_STEP) {
+        tap_code_delay(KC_AUDIO_VOL_DOWN, 2);
         slider_anchor -= SLIDER_STEP;
     }
+}
+
+// ----------------------
+// Key event handling: mute single tap / hang-up double tap
+// ----------------------
+bool process_record_user(uint16_t keycode, keyrecord_t *record) {
+    if (keycode == MC_MUTE_HANGUP) {
+        if (record->event.pressed) {
+            if (tap_pending && timer_elapsed32(tap_press_time) <= DOUBLE_TAP_MS) {
+                // Second tap within the window: hang up instead of muting
+                tap_pending = false;
+                send_hangup();
+            } else {
+                // A stale pending tap timed out before scan could flush it
+                if (tap_pending) {
+                    tap_pending = false;
+                    send_single_mute();
+                }
+                tap_pending    = true;
+                tap_press_time = timer_read32();
+            }
+        }
+        return false;
+    }
+    return true;
 }
