@@ -22,9 +22,11 @@ static int16_t  slider_anchor     = -1; // smoothed value at last tap (-1 = unin
 // ----------------------
 // LEDs
 // ----------------------
-#define LED1_PIN 26 // left LED   -> Google Meet profile
-#define LED2_PIN 28 // middle LED -> Teams profile
-#define LED3_PIN 27 // right LED
+#define LED1_PIN 26 // left LED   -> microphone live (unmuted)
+#define LED2_PIN 28 // middle LED -> profile: solid = Google Meet, slow blink = Teams
+#define LED3_PIN 27 // right LED  -> dictating (holding button 1 / Hex active)
+
+#define TEAMS_BLINK_MS 400
 
 // ----------------------
 // Profile switch (GP0)
@@ -38,16 +40,72 @@ static bool switch_on     = false;
 static bool switch_synced = false; // force a real read on first scan
 
 // ----------------------
-// Mute / hang-up double tap
+// LED state
+// ----------------------
+static bool leds_ready    = false;
+static bool teams_mode    = false;
+static bool mic_muted     = false; // assume mic starts live/unmuted at boot
+static bool dictating     = false;
+
+static uint32_t last_led_refresh = 0;
+
+// ----------------------
+// Mute / hang-up double tap and TTS hold
 // ----------------------
 #define DOUBLE_TAP_MS 300
 
 enum custom_keycodes {
     MC_MUTE_HANGUP = SAFE_RANGE,
+    MC_TTS,
 };
 
 static bool     tap_pending    = false;
 static uint32_t tap_press_time = 0;
+
+static void refresh_leds(void) {
+    if (!leds_ready) {
+        return;
+    }
+
+    // LED1: microphone on (unmuted) = lit; muted = off
+    if (mic_muted) {
+        writePinLow(LED1_PIN);
+    } else {
+        writePinHigh(LED1_PIN);
+    }
+
+    // LED2: Google Meet = solid; Teams = slow blink
+    if (teams_mode) {
+        if ((timer_read32() / TEAMS_BLINK_MS) & 1) {
+            writePinLow(LED2_PIN);
+        } else {
+            writePinHigh(LED2_PIN);
+        }
+    } else {
+        writePinHigh(LED2_PIN);
+    }
+
+    // LED3: dictating while button 1 is held
+    if (dictating) {
+        writePinHigh(LED3_PIN);
+    } else {
+        writePinLow(LED3_PIN);
+    }
+}
+
+static void send_single_mute(void) {
+    tap_code16(LGUI(KC_MUTE));
+    mic_muted = !mic_muted;
+    refresh_leds();
+}
+
+static void send_hangup(void) {
+    if (teams_mode) {
+        tap_code16(LCS(KC_H)); // Teams: leave meeting / hang up
+    } else {
+        tap_code16(LCTL(KC_W)); // Google Meet: no dedicated hang-up shortcut; close the Meet tab
+    }
+}
 
 // ----------------------
 // Keymap
@@ -60,27 +118,15 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
         MC_MUTE_HANGUP, // Button 4: single = Meta+Volume Mute, double = Ctrl+W (close Meet tab)
         KC_ENT,         // Button 3: Enter
         LCA(KC_H),      // Button 2: Ctrl+Alt+H (Google Meet raise/lower hand, Linux)
-        LALT(KC_M)      // Button 1: hold Alt+M (Hex dictation / TTS)
+        MC_TTS          // Button 1: hold Alt+M (Hex dictation / TTS)
     ),
     [LAYER_TEAMS] = LAYOUT(
         MC_MUTE_HANGUP, // Button 4: single = Meta+Volume Mute, double = Ctrl+Shift+H (Teams hang up)
         KC_ENT,         // Button 3: Enter
         LCS(KC_K),      // Button 2: Ctrl+Shift+K (Teams raise/lower hand)
-        LALT(KC_M)      // Button 1: hold Alt+M (Hex dictation / TTS)
+        MC_TTS          // Button 1: hold Alt+M (Hex dictation / TTS)
     ),
 };
-
-static void send_single_mute(void) {
-    tap_code16(LGUI(KC_MUTE));
-}
-
-static void send_hangup(void) {
-    if (get_highest_layer(layer_state) == LAYER_TEAMS) {
-        tap_code16(LCS(KC_H)); // Teams: leave meeting / hang up
-    } else {
-        tap_code16(LCTL(KC_W)); // Google Meet: no dedicated hang-up shortcut; close the Meet tab
-    }
-}
 
 // ----------------------
 // Called once at boot
@@ -92,7 +138,7 @@ void matrix_init_user(void) {
     setPinOutput(LED2_PIN);
     setPinOutput(LED3_PIN);
 
-    // Short startup blink, then LED1 (Google Meet) until switch is read
+    // Short startup blink on all LEDs
     for (int i = 0; i < 2; i++) {
         writePinHigh(LED1_PIN);
         writePinHigh(LED2_PIN);
@@ -103,22 +149,17 @@ void matrix_init_user(void) {
         writePinLow(LED3_PIN);
         wait_ms(100);
     }
-    writePinHigh(LED1_PIN);
+
+    leds_ready = true;
+    refresh_leds();
 }
 
 // ----------------------
-// Profile indicator LEDs
+// Profile indicator
 // ----------------------
 layer_state_t layer_state_set_user(layer_state_t state) {
-    writePinLow(LED1_PIN);
-    writePinLow(LED2_PIN);
-    writePinLow(LED3_PIN);
-
-    if (get_highest_layer(state) == LAYER_TEAMS) {
-        writePinHigh(LED2_PIN); // Teams profile
-    } else {
-        writePinHigh(LED1_PIN); // Google Meet profile
-    }
+    teams_mode = (get_highest_layer(state) == LAYER_TEAMS);
+    refresh_leds();
     return state;
 }
 
@@ -138,6 +179,12 @@ void matrix_scan_user(void) {
     if (tap_pending && timer_elapsed32(tap_press_time) > DOUBLE_TAP_MS) {
         tap_pending = false;
         send_single_mute();
+    }
+
+    // ------ refresh LEDs (also drives Teams blink) ------
+    if (timer_elapsed32(last_led_refresh) >= 50) {
+        last_led_refresh = timer_read32();
+        refresh_leds();
     }
 
     // ------ read slider --------
@@ -170,9 +217,21 @@ void matrix_scan_user(void) {
 }
 
 // ----------------------
-// Key event handling: mute single tap / hang-up double tap
+// Key event handling: TTS hold, mute single tap / hang-up double tap
 // ----------------------
 bool process_record_user(uint16_t keycode, keyrecord_t *record) {
+    if (keycode == MC_TTS) {
+        if (record->event.pressed) {
+            dictating = true;
+            register_code16(LALT(KC_M));
+        } else {
+            unregister_code16(LALT(KC_M));
+            dictating = false;
+        }
+        refresh_leds();
+        return false;
+    }
+
     if (keycode == MC_MUTE_HANGUP) {
         if (record->event.pressed) {
             if (tap_pending && timer_elapsed32(tap_press_time) <= DOUBLE_TAP_MS) {
